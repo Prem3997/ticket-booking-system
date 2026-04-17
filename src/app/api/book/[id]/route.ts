@@ -2,7 +2,6 @@ import { getUserFromToken } from "@/lib/auth";
 import { connectDB } from "@/lib/db";
 import Booking from "@/models/Booking";
 import Show from "@/models/Show";
-import Movie from "@/models/Movie";
 
 export async function DELETE(
   req: Request,

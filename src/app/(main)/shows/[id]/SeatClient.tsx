@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Seat } from "@/types/seat";
 import { socket } from "@/lib/socketClient";
+import { useUser } from "@/context/UserContext";
 
 export default function SeatClient({
   initialSeats,
@@ -13,6 +14,8 @@ export default function SeatClient({
   const [seats, setSeats] = useState<Seat[]>(initialSeats);
   const [selected, setSelected] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  const [processingSeats, setProcessingSeats] = useState<string[]>([]);
+  const { user } = useUser();
 
   const groupedSeats = useMemo(() => {
     const rows: Record<string, Seat[]> = {};
@@ -28,10 +31,12 @@ export default function SeatClient({
   }, [seats]);
 
   useEffect(() => {
-    socket.emit("join-show", showId);
+    const roomId = showId.toString();
+    socket.emit("join-show", roomId);
 
     socket.on(
       "seat-updated",
+
       (data: { seats: string[]; action: "booked" | "released" }) => {
         setSeats((prev) =>
           prev.map((seat) =>
@@ -40,6 +45,8 @@ export default function SeatClient({
               : seat,
           ),
         );
+
+        setSelected((prev) => prev.filter((s) => !data.seats.includes(s)));
       },
     );
     return () => {
@@ -48,11 +55,8 @@ export default function SeatClient({
   }, [showId]);
 
   const bookSeats = async () => {
+    setProcessingSeats(selected);
     setLoading(true);
-    const updatedSeats = seats.map((seat) =>
-      selected.includes(seat.seatNumber) ? { ...seat, isBooked: true } : seat,
-    );
-    setSeats(updatedSeats);
     try {
       const res = await fetch("/api/book", {
         method: "POST",
@@ -70,6 +74,7 @@ export default function SeatClient({
         throw new Error("Booking failed");
       }
       setSelected([]);
+      setProcessingSeats([]);
     } catch {
       setSeats(initialSeats);
       alert("Booking failed");
@@ -78,14 +83,48 @@ export default function SeatClient({
     }
   };
 
-  const toggleSeat = (seat: Seat) => {
+  const toggleSeat = async (seat: Seat) => {
     if (seat.isBooked) return;
+    if (seat.heldBy && seat.heldBy !== user?._id) return;
+    if (processingSeats.includes(seat.seatNumber)) return;
+    try {
+      const res = await fetch("/api/book/hold", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          showId,
+          seats: [seat.seatNumber],
+          userId: user?._id,
+        }),
+      });
+
+      if (!res.ok) {
+        alert("Seat not available");
+        return;
+      }
+    } catch {
+      alert("Hold failed");
+    }
 
     setSelected((prev) =>
       prev.includes(seat.seatNumber)
         ? prev.filter((s) => s !== seat.seatNumber)
         : [...prev, seat.seatNumber],
     );
+  };
+
+  const getSeatClass = (seat: Seat) => {
+    console.log(seat);
+    if (seat.isBooked) return "bg-red-500 text-white cursor-not-allowed";
+    if (seat.heldBy) {
+      if (seat.heldBy === user?._id) {
+        return "bg-blue-500 text-white"; // YOUR HOLD
+      }
+      return "bg-yellow-400 text-black cursor-not-allowed"; // OTHER USER HOLD
+    }
+    return "bg-gray-200 cursor-pointer"; // AVAILABLE
   };
 
   return (
@@ -102,12 +141,11 @@ export default function SeatClient({
           <div key={row} className="flex justify-center gap-2">
             <span className="w-6 mt-1">{row}</span>
             {seats.map((seat) => {
-              const isSelected = selected.includes(seat.seatNumber);
               return (
                 <button
                   key={seat.seatNumber}
                   onClick={() => toggleSeat(seat)}
-                  className={`w-8 h-8 text-xs rounded ${seat.isBooked && "bg-red-500 text-white cursor-not-allowed"} ${isSelected && !seat.isBooked && "bg-green-500 text-white cursor-pointer"} ${!seat.isBooked && !isSelected && "bg-gray-200 cursor-pointer"}`}
+                  className={`w-8 h-8 text-xs rounded ${getSeatClass(seat)}`}
                 >
                   {seat.seatNumber.slice(1)}
                 </button>
