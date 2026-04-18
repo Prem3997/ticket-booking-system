@@ -4,6 +4,13 @@ import { Seat } from "@/types/seat";
 import { socket } from "@/lib/socketClient";
 import { useUser } from "@/context/UserContext";
 
+interface SeatUpdateData {
+  seats: string[];
+  action: "held" | "released" | "booked";
+  userId?: string;
+  holdExpiresAt?: Date;
+}
+
 export default function SeatClient({
   initialSeats,
   showId,
@@ -16,6 +23,28 @@ export default function SeatClient({
   const [loading, setLoading] = useState(false);
   const [processingSeats, setProcessingSeats] = useState<string[]>([]);
   const { user } = useUser();
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    const interval = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  const getRemainingTime = (expiry?: string | Date | null) => {
+    if (!expiry) return null;
+
+    const diff = new Date(expiry).getTime() - now;
+
+    if (diff <= 0) return "00:00";
+
+    const minutes = Math.floor(diff / 60000);
+    const seconds = Math.floor((diff % 60000) / 1000);
+
+    return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+  };
 
   const groupedSeats = useMemo(() => {
     const rows: Record<string, Seat[]> = {};
@@ -34,21 +63,40 @@ export default function SeatClient({
     const roomId = showId.toString();
     socket.emit("join-show", roomId);
 
-    socket.on(
-      "seat-updated",
+    socket.on("seat-updated", (data: SeatUpdateData) => {
+      setSeats((prev) =>
+        prev.map((seat) => {
+          if (!data.seats.includes(seat.seatNumber)) return seat;
 
-      (data: { seats: string[]; action: "booked" | "released" }) => {
-        setSeats((prev) =>
-          prev.map((seat) =>
-            data.seats.includes(seat.seatNumber)
-              ? { ...seat, isBooked: data.action === "booked" }
-              : seat,
-          ),
-        );
+          if (data.action === "held") {
+            return {
+              ...seat,
+              heldBy: data.userId,
+              holdExpiresAt: data.holdExpiresAt,
+            };
+          }
 
-        setSelected((prev) => prev.filter((s) => !data.seats.includes(s)));
-      },
-    );
+          if (data.action === "released") {
+            return {
+              ...seat,
+              heldBy: undefined,
+              holdExpiresAt: undefined,
+            };
+          }
+
+          if (data.action === "booked") {
+            return {
+              ...seat,
+              isBooked: true,
+              heldBy: undefined,
+              holdExpiresAt: undefined,
+            };
+          }
+
+          return seat;
+        }),
+      );
+    });
     return () => {
       socket.off("seat-updated");
     };
@@ -116,15 +164,17 @@ export default function SeatClient({
   };
 
   const getSeatClass = (seat: Seat) => {
-    console.log(seat);
     if (seat.isBooked) return "bg-red-500 text-white cursor-not-allowed";
+    if (selected.includes(seat.seatNumber)) {
+      return "bg-green-500 text-white cursor-pointer";
+    }
     if (seat.heldBy) {
       if (seat.heldBy === user?._id) {
-        return "bg-blue-500 text-white"; // YOUR HOLD
+        return "bg-blue-500 text-white cursor-pointer";
       }
-      return "bg-yellow-400 text-black cursor-not-allowed"; // OTHER USER HOLD
+      return "bg-yellow-400 text-black cursor-not-allowed";
     }
-    return "bg-gray-200 cursor-pointer"; // AVAILABLE
+    return "bg-gray-200 cursor-pointer";
   };
 
   return (
@@ -147,7 +197,14 @@ export default function SeatClient({
                   onClick={() => toggleSeat(seat)}
                   className={`w-8 h-8 text-xs rounded ${getSeatClass(seat)}`}
                 >
-                  {seat.seatNumber.slice(1)}
+                  <div className="flex flex-col">
+                    <span> {seat.seatNumber.slice(1)}</span>
+                    {seat.heldBy === user?._id && (
+                      <span className="text-[10px]">
+                        {getRemainingTime(seat.holdExpiresAt)}
+                      </span>
+                    )}
+                  </div>
                 </button>
               );
             })}
@@ -160,7 +217,15 @@ export default function SeatClient({
           <div className="w-4 h-4 bg-gray-200"></div> Available
         </div>
         <div className="flex items-center gap-1">
+          <div className="w-4 h-4 bg-yellow-400 cursor-not-allowed"></div> Not
+          Available
+        </div>
+        <div className="flex items-center gap-1">
           <div className="w-4 h-4 bg-green-500"></div> Selected
+        </div>
+
+        <div className="flex items-center gap-1">
+          <div className="w-4 h-4 bg-blue-500"></div> Hold
         </div>
         <div className="flex items-center gap-1">
           <div className="w-4 h-4 bg-red-500"></div> Booked
